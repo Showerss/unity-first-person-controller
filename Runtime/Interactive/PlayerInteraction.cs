@@ -1,202 +1,194 @@
 using System;
+using Retro.Player;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 namespace FirstPerson.Interaction
 {
     /// <summary>
-    /// Finds the IInteractable the player is looking at and interacts with it when the Interact action fires.
-    /// Trigger colliders count, so a doorway volume needs no solid collider; any solid collider
-    /// without an interactable blocks the view. Disable this component to stop interaction (e.g. during dialogue).
+    /// Shared interaction rules. A perspective adapter chooses a collider; this component
+    /// checks reach, walls, prompts and input before interacting.
+    /// The original namespace and serialized fields keep old prefabs and bridges working.
     /// </summary>
     [DisallowMultipleComponent]
+    [RequireComponent(typeof(PlayerContext))]
     public sealed class PlayerInteraction : MonoBehaviour
     {
-        const string InteractActionName = "Interact";
-        const int MaxHits = 16;
-
-        [Tooltip("Camera the look ray starts from. Defaults to the first Camera under this object.")]
         [SerializeField] private Transform _cameraTransform;
-
-        [Tooltip("How far the player can reach, in metres.")]
-        [SerializeField] private float _interactRange = 2.5f;
-
-        [Tooltip("Radius of the fallback sphere cast, in metres, so small targets like lamps are easy to aim at. 0 disables it.")]
-        [SerializeField] private float _aimAssistRadius = 0.15f;
-
-        [Tooltip("Layers the look ray can hit.")]
+        [SerializeField, Min(0f)] private float _interactRange = 2.5f;
+        [SerializeField, Min(0f)] private float _aimAssistRadius = 0.15f;
         [SerializeField] private LayerMask _interactLayers = ~0;
 
-        readonly RaycastHit[] _hits = new RaycastHit[MaxHits];
-        PlayerInput _playerInput;
-        Collider _bestCollider;
-        Collider _currentCollider;
-        Transform _currentAnchor;
+        private PlayerContext _context;
+        private PlayerInput _playerInput;
+        private InputAction _interactAction;
+        private string _controlScheme;
+        private bool _interactRequested;
+        private FirstPersonTargeting _firstPersonTargeting;
+        private InteractionTargetProvider _targetProvider;
+        private Collider _currentCollider;
+        private Transform _currentAnchor;
 
-        /// <summary>The interactable the player is looking at, or null.</summary>
         public IInteractable Current { get; private set; }
-
         public InteractionPrompt CurrentPrompt { get; private set; }
-
-        /// <summary>World point where the focused target's prompt is drawn; see <see cref="InteractionMarkerAnchor"/>.</summary>
         public Vector3 CurrentAnchor => InteractionMarkerAnchor.Position(_currentAnchor, _currentCollider, Current as Component);
-
-        /// <summary>The look ray's starting point, shared with <see cref="InteractableScanner"/>.</summary>
-        public Transform CameraTransform => _cameraTransform;
-
-        /// <summary>Layers the look ray can hit.</summary>
+        public Transform CameraTransform => _context != null ? _context.AimOrigin : _cameraTransform;
         public LayerMask InteractLayers => _interactLayers;
-
-        /// <summary>The Interact binding in the active control scheme, e.g. "E".</summary>
+        public float InteractRange => _interactRange;
+        public bool CanInteract => isActiveAndEnabled && _context != null && _context.GameplayInputAllowed;
         public string InteractKeyLabel { get; private set; } = "E";
-
         public event Action<IInteractable> FocusChanged;
-
-        /// <summary>Raised when the prompt or the key label changes; the HUD redraws from this alone.</summary>
         public event Action<InteractionPrompt> PromptChanged;
-
         public event Action<IInteractable> Interacted;
 
-        void Awake()
+        private void Awake()
         {
-            if (_cameraTransform == null)
-            {
-                Camera cam = GetComponentInChildren<Camera>();
-                if (cam != null) _cameraTransform = cam.transform;
-                else Debug.LogError($"[PlayerInteraction] No camera assigned or found under '{name}'.", this);
-            }
-
+            _context = GetComponent<PlayerContext>();
+            if (_context == null) _context = gameObject.AddComponent<PlayerContext>();
             _playerInput = GetComponent<PlayerInput>();
-        }
+            _firstPersonTargeting = GetComponent<FirstPersonTargeting>();
+            if (_firstPersonTargeting == null) _firstPersonTargeting = gameObject.AddComponent<FirstPersonTargeting>();
+            _firstPersonTargeting.SetAimAssist(_aimAssistRadius);
 
-        void OnEnable()
-        {
-            if (_playerInput != null) _playerInput.onControlsChanged += HandleControlsChanged;
-            RefreshKeyLabel();
-        }
-
-        void OnDisable()
-        {
-            if (_playerInput != null) _playerInput.onControlsChanged -= HandleControlsChanged;
-            SetFocus(null, InteractionPrompt.None);
-        }
-
-        void Update()
-        {
-            if (Cursor.lockState != CursorLockMode.Locked || _cameraTransform == null)
+            // Camera discovery is a legacy first-person adapter responsibility.
+            if (_context.ViewCamera == null)
             {
-                SetFocus(null, InteractionPrompt.None);
-                return;
+                Camera camera = _cameraTransform != null ? _cameraTransform.GetComponent<Camera>() : GetComponentInChildren<Camera>(true);
+                Transform eye = _cameraTransform != null ? _cameraTransform : camera != null ? camera.transform : transform;
+                Transform hand = eye.Find("FirstPersonItemSocket");
+                if (hand == null)
+                {
+                    hand = new GameObject("FirstPersonItemSocket").transform;
+                    hand.SetParent(eye, false);
+                    hand.localPosition = new Vector3(0.35f, -0.28f, 0.65f);
+                }
+                _context.ConfigureView(camera, eye, hand, hand, true);
             }
-
-            IInteractable target = FindInteractable(out InteractionPrompt prompt);
-            _currentCollider = target != null ? _bestCollider : null;
-            SetFocus(target, prompt);
         }
 
-        // Called by PlayerInput (Send Messages) when the Interact action is performed.
-        void OnInteract(InputValue v)
+        private void OnEnable()
         {
-            // SendMessage reaches disabled components too, so check explicitly.
-            if (!isActiveAndEnabled || !v.isPressed || Current == null) return;
-            if (Cursor.lockState != CursorLockMode.Locked) return;
+            if (_context != null) _context.SetInputBlocked(this, false);
+            ConnectInput();
+        }
 
+        private void Start() => ConnectInput();
+
+        private void OnDisable()
+        {
+            if (_interactAction != null) _interactAction.performed -= HandleInteract;
+            _interactAction = null;
+            _interactRequested = false;
+            if (_context != null) _context.SetInputBlocked(this, true);
+            SetFocus(null);
+        }
+
+        private void Update()
+        {
+            // PlayerInput can clone its actions after this component's Awake.
+            ConnectInput();
+            RefreshFocus();
+        }
+
+        private void LateUpdate()
+        {
+            // Input callbacks run before UI updates. Wait until UI knows what is under the pointer.
+            if (!_interactRequested) return;
+            _interactRequested = false;
+            TryInteract();
+        }
+
+        public void SetTargetProvider(InteractionTargetProvider provider)
+        {
+            _targetProvider = provider;
+            SetFocus(null);
+        }
+
+        public void RefreshFocus()
+        {
+            if (!CanInteract) { SetFocus(null); return; }
+            InteractionTargetProvider provider = _targetProvider;
+            if (provider == null || !provider.isActiveAndEnabled)
+                provider = _context.IsFirstPerson ? _firstPersonTargeting : null;
+            SetFocus(provider != null ? provider.FindTarget(this) : null);
+        }
+
+        /// <summary>Both adapters and the final button press use the same reach and wall checks.</summary>
+        public bool CanFocus(Collider collider)
+        {
+            if (collider == null || !collider.enabled || !collider.gameObject.activeInHierarchy) return false;
+            if (collider.transform.IsChildOf(transform)) return false;
+            if ((_interactLayers.value & (1 << collider.gameObject.layer)) == 0) return false;
+            IInteractable target = collider.GetComponentInParent<IInteractable>();
+            if (target == null || target.GetPrompt(this).IsEmpty) return false;
+
+            Vector3 origin = CameraTransform.position;
+            if (Vector3.Distance(origin, collider.ClosestPoint(origin)) > _interactRange) return false;
+
+            Vector3 direction = collider.bounds.center - origin;
+            RaycastHit[] hits = Physics.RaycastAll(origin, direction.normalized, direction.magnitude,
+                _interactLayers, QueryTriggerInteraction.Ignore);
+            foreach (RaycastHit hit in hits)
+            {
+                if (hit.collider.transform.IsChildOf(transform)) continue;
+                if (hit.collider.GetComponentInParent<IInteractable>() == target) continue;
+                return false; // A solid object blocks the target.
+            }
+            return true;
+        }
+
+        public bool TryInteract()
+        {
+            // Refresh now so a target from the previous frame cannot be collected out of reach.
+            RefreshFocus();
+            if (!CanInteract || Current == null || !CanFocus(_currentCollider)) return false;
             IInteractable target = Current;
             target.Interact(this);
             Interacted?.Invoke(target);
+            RefreshFocus();
+            return true;
         }
 
-        IInteractable FindInteractable(out InteractionPrompt prompt)
+        private void SetFocus(Collider collider)
         {
-            Ray ray = new Ray(_cameraTransform.position, _cameraTransform.forward);
-
-            int count = Physics.RaycastNonAlloc(ray, _hits, _interactRange, _interactLayers, QueryTriggerInteraction.Collide);
-            IInteractable target = PickNearest(count, false, out prompt, out float blockDistance);
-            if (target != null || _aimAssistRadius <= 0f) return target;
-
-            // Aim assist: a fatter cast, but never past whatever solid thing the centre ray hit.
-            count = Physics.SphereCastNonAlloc(ray, _aimAssistRadius, _hits, blockDistance, _interactLayers, QueryTriggerInteraction.Collide);
-            return PickNearest(count, true, out prompt, out _);
-        }
-
-        /// <summary>
-        /// Nearest hit with a non-empty prompt that isn't behind a solid blocker.
-        /// Sphere casts ignore blockers (the ray already bounded the distance) and initial overlaps.
-        /// </summary>
-        IInteractable PickNearest(int count, bool isSphere, out InteractionPrompt prompt, out float blockDistance)
-        {
-            IInteractable best = null;
-            InteractionPrompt bestPrompt = InteractionPrompt.None;
-            float bestDistance = float.MaxValue;
-            blockDistance = _interactRange;
-
-            for (int i = 0; i < count; i++)
-            {
-                RaycastHit hit = _hits[i];
-                if (hit.collider.transform.IsChildOf(transform)) continue;
-                if (isSphere && hit.distance <= 0f) continue;
-
-                IInteractable candidate = hit.collider.GetComponentInParent<IInteractable>();
-                InteractionPrompt candidatePrompt = candidate != null ? candidate.GetPrompt(this) : InteractionPrompt.None;
-
-                if (!candidatePrompt.IsEmpty)
-                {
-                    if (hit.distance < bestDistance)
-                    {
-                        best = candidate;
-                        bestPrompt = candidatePrompt;
-                        bestDistance = hit.distance;
-                        _bestCollider = hit.collider;
-                    }
-                }
-                else if (!isSphere && !hit.collider.isTrigger && hit.distance < blockDistance)
-                {
-                    blockDistance = hit.distance;
-                }
-            }
-
-            if (best != null && bestDistance <= blockDistance)
-            {
-                prompt = bestPrompt;
-                return best;
-            }
-
-            prompt = InteractionPrompt.None;
-            return null;
-        }
-
-        void SetFocus(IInteractable target, InteractionPrompt prompt)
-        {
+            IInteractable target = collider != null ? collider.GetComponentInParent<IInteractable>() : null;
+            InteractionPrompt prompt = target != null ? target.GetPrompt(this) : InteractionPrompt.None;
+            _currentCollider = collider;
             if (!ReferenceEquals(target, Current))
             {
                 Current = target;
                 _currentAnchor = InteractionMarkerAnchor.Find(target as Component);
-                if (target == null) _currentCollider = null;
                 FocusChanged?.Invoke(target);
             }
-
             if (prompt.Equals(CurrentPrompt)) return;
             CurrentPrompt = prompt;
             PromptChanged?.Invoke(prompt);
         }
 
-        void HandleControlsChanged(PlayerInput _) => RefreshKeyLabel();
-
-        void RefreshKeyLabel()
+        private void ConnectInput()
         {
             InputAction action = _playerInput != null && _playerInput.actions != null
-                ? _playerInput.actions.FindAction(InteractActionName)
-                : null;
+                ? _playerInput.actions.FindAction("Interact") : null;
+            string scheme = _playerInput != null ? _playerInput.currentControlScheme : null;
+            if (action == _interactAction && scheme == _controlScheme) return;
+            _controlScheme = scheme;
+            if (action != _interactAction)
+            {
+                if (_interactAction != null) _interactAction.performed -= HandleInteract;
+                _interactAction = action;
+                if (_interactAction != null) _interactAction.performed += HandleInteract;
+            }
             if (action == null) return;
-
-            string scheme = _playerInput.currentControlScheme;
-            string label = string.IsNullOrEmpty(scheme)
-                ? action.GetBindingDisplayString()
+            string label = string.IsNullOrEmpty(scheme) ? action.GetBindingDisplayString()
                 : action.GetBindingDisplayString(InputBinding.MaskByGroup(scheme));
-
             if (string.IsNullOrEmpty(label) || label == InteractKeyLabel) return;
             InteractKeyLabel = label;
-            if (!CurrentPrompt.IsEmpty) PromptChanged?.Invoke(CurrentPrompt);
+            PromptChanged?.Invoke(CurrentPrompt);
+        }
+
+        private void HandleInteract(InputAction.CallbackContext input)
+        {
+            if (input.ReadValueAsButton() && CanInteract) _interactRequested = true;
         }
     }
 }

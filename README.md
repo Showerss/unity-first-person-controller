@@ -4,6 +4,12 @@ A modular, drop-in first-person controller for Unity 6, built on `CharacterContr
 
 Movement is deliberately **not** Rigidbody-based — everything runs through `CharacterController.Move()` with manually applied gravity, which keeps it snappy and predictable rather than physics-spongy.
 
+## Shared controller direction
+
+One `PlayerMovementMotor` supports Inspector-selectable **3D first-person** and **2.5D top-down/isometric** environments. The selected mode changes input interpretation, facing, camera and cursor behavior. Grounding, gravity, collision movement, jumping and crouch rules remain shared.
+
+`FirstPersonController` now supplies world-space input and first-person presentation to that motor, retaining its component identity and public state/teleport API. Existing serialized movement tuning imports once into the motor; adjust shared movement under **PlayerMovementMotor > Settings** afterward. With the top-down package installed, select the environment on **PlayerModeSwitcher > Game Environment > Environment**. See the [shared player design decision](../com.retro.player/README.md#controller-design-decision-selectable-game-environment) for setup and migration details.
+
 ## Features
 
 - WASD movement with acceleration/deceleration and tunable air control
@@ -65,7 +71,7 @@ Packages/com.firstperson.controller/Runtime/Input/InputSystem_Actions.inputactio
 
 In the Project window it appears under **Packages → First Person Controller → Runtime → Input**.
 
-`PlayerInput` is used in **Send Messages** mode — the controller receives `OnMove`, `OnLook`, `OnJump`, `OnSprint`, `OnCrouch`, and `OnInteract`. There are no manual `InputAction` subscriptions to wire up.
+The movement adapter samples `PlayerInput`'s selected action map once per motor update. Send Messages, Unity Events and C# Events notification modes are supported; legacy movement callbacks remain compatible and do not issue duplicate requests. No manual movement event wiring is required.
 
 The bundled asset provides a `Player` action map with these actions:
 
@@ -108,13 +114,13 @@ Ready-made implementations are included: `Door`, `Ladder`, `MovingPlatform`, `Pl
 
 ### Interaction markers
 
-The standard RPG cue: a tiny dot on every usable thing nearby, which becomes the prompt ("[E] Open door") on the object itself once the player is in reach and looking at it.
+The standard RPG cue: a tiny dot on every usable thing nearby, which becomes a compact key badge ("[E]") on the object itself once the player is in reach and focusing it. The live binding supplies the key. Status messages with `showKey: false` keep their text; disable **Key Only** on the HUD to include action descriptions.
 
 1. Add `InteractableScanner` next to `PlayerInteraction` on the player. Range (default 8 m), scan interval and line-of-sight are on it.
 2. Add a screen-space canvas with `InteractionMarkerHUD`, a full-screen `Markers` rect, a disabled dot `Image` (the template) and a prompt box with a `TMP_Text`, all under `Markers`. Assign the player's `PlayerInteraction`, `InteractableScanner` and camera.
 3. Use it instead of `InteractionPromptHUD`, not alongside it, or the prompt shows twice.
 
-Every `IInteractable` with a non-empty prompt gets a dot, so nothing needs changing on the interactables. Dots and prompt sit at the collider's centre; add an `InteractionMarkerAnchor` to a child (an NPC's head, a door handle) to move them.
+Every `IInteractable` with a non-empty prompt gets a dot, so nothing needs changing on the interactables. Dots and badge sit at the collider's centre; add an `InteractionMarkerAnchor` to a child (an NPC's head, a door handle) to move them. The prompt hides when its anchor moves offscreen or behind the camera. This works with both perspective and orthographic cameras.
 
 ## Game scaffolding
 

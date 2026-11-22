@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using FirstPerson.Interaction;
+using Retro.Player;
 using TMPro;
 using UnityEngine;
 
@@ -7,7 +8,7 @@ namespace FirstPerson.UI
 {
     /// <summary>
     /// Draws a tiny dot on every usable interactable near the player, and the focused one's prompt
-    /// (e.g. "[E] Open door") on the object itself. Show and hide are instant, with no bobbing or pulsing.
+    /// as a compact key badge on the object itself. Show and hide are instant, with no bobbing or pulsing.
     /// Lives on (or under) a screen-space canvas; dots and the label are positioned inside <see cref="_markerRoot"/>.
     /// </summary>
     [DisallowMultipleComponent]
@@ -19,7 +20,7 @@ namespace FirstPerson.UI
         [Tooltip("The player's scanner; supplies the nearby interactables that get a dot.")]
         [SerializeField] private InteractableScanner _scanner;
 
-        [Tooltip("Camera the world is drawn with. Defaults to a camera under the PlayerInteraction.")]
+        [Tooltip("Fallback camera. The player's configured view camera takes priority and follows perspective changes.")]
         [SerializeField] private Camera _camera;
 
         [Tooltip("Full-screen rect the dots and label are placed in. Defaults to this object's RectTransform.")]
@@ -34,14 +35,18 @@ namespace FirstPerson.UI
         [Tooltip("Text element that displays the focused prompt.")]
         [SerializeField] private TMP_Text _promptText;
 
+        [Tooltip("Show only the bound key for actions. Status messages without a key keep their text.")]
+        [SerializeField] private bool _keyOnly = true;
+
         [Tooltip("Offset of the prompt from the object's anchor point, in canvas units.")]
-        [SerializeField] private Vector2 _promptOffset = new Vector2(0f, 12f);
+        [SerializeField] private Vector2 _promptOffset = Vector2.zero;
 
         [Tooltip("Gap kept between the prompt and the screen edge, in canvas units.")]
         [SerializeField] private float _screenMargin = 8f;
 
         readonly List<RectTransform> _dots = new List<RectTransform>();
         Canvas _canvas;
+        PlayerContext _context;
         bool _hasPrompt;
 
         void Awake()
@@ -50,12 +55,17 @@ namespace FirstPerson.UI
             _canvas = GetComponentInParent<Canvas>();
             if (_dotTemplate != null) _dotTemplate.gameObject.SetActive(false);
 
-            if (_camera == null && _playerInteraction != null)
-                _camera = _playerInteraction.GetComponentInChildren<Camera>();
+            if (_playerInteraction != null)
+            {
+                _context = _playerInteraction.GetComponent<PlayerContext>();
+                if (_camera == null) _camera = _playerInteraction.GetComponentInChildren<Camera>();
+            }
+            RefreshCamera();
         }
 
         void OnEnable()
         {
+            RefreshCamera();
             if (_playerInteraction == null || _scanner == null || _camera == null)
             {
                 Debug.LogError($"[InteractionMarkerHUD] Missing PlayerInteraction, InteractableScanner or Camera on '{name}'.", this);
@@ -64,14 +74,21 @@ namespace FirstPerson.UI
             }
 
             _playerInteraction.PromptChanged += ShowPrompt;
+            if (_context != null) _context.ViewChanged += RefreshCamera;
             ShowPrompt(_playerInteraction.CurrentPrompt);
         }
 
         void OnDisable()
         {
             if (_playerInteraction != null) _playerInteraction.PromptChanged -= ShowPrompt;
+            if (_context != null) _context.ViewChanged -= RefreshCamera;
             HideDotsFrom(0);
             if (_promptRoot != null) _promptRoot.gameObject.SetActive(false);
+        }
+
+        void RefreshCamera()
+        {
+            if (_context != null && _context.ViewCamera != null) _camera = _context.ViewCamera;
         }
 
         void LateUpdate()
@@ -98,7 +115,13 @@ namespace FirstPerson.UI
         void ShowPrompt(InteractionPrompt prompt)
         {
             _hasPrompt = !prompt.IsEmpty;
-            if (_promptText != null) _promptText.text = prompt.Format(_playerInteraction.InteractKeyLabel);
+            if (_promptText != null)
+            {
+                string key = _playerInteraction.InteractKeyLabel;
+                _promptText.text = _hasPrompt && _keyOnly && prompt.ShowKey && !string.IsNullOrEmpty(key)
+                    ? $"[{key}]"
+                    : prompt.Format(key);
+            }
             if (_promptRoot == null) return;
 
             _promptRoot.gameObject.SetActive(_hasPrompt);
@@ -107,8 +130,15 @@ namespace FirstPerson.UI
 
         void PlacePrompt(IInteractable focused)
         {
-            if (_promptRoot == null || focused == null) return;
-            if (!TryProject(_playerInteraction.CurrentAnchor, out Vector2 local)) return;
+            if (_promptRoot == null) return;
+            if (focused == null || !TryProject(_playerInteraction.CurrentAnchor, out Vector2 local)
+                || !_markerRoot.rect.Contains(local))
+            {
+                _promptRoot.gameObject.SetActive(false);
+                return;
+            }
+
+            _promptRoot.gameObject.SetActive(true);
 
             local += _promptOffset;
 

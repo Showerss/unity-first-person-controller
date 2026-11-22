@@ -69,7 +69,7 @@ namespace FirstPerson.Interaction
         void Update()
         {
             Transform cam = _interaction.CameraTransform;
-            if (!_interaction.isActiveAndEnabled || Cursor.lockState != CursorLockMode.Locked || cam == null)
+            if (!_interaction.CanInteract || cam == null)
             {
                 _markers.Clear();
                 _nextScanTime = 0f;

@@ -37,6 +37,9 @@ namespace FirstPerson.Levels
         [Tooltip("Name of the scene/level to load.")]
         [SerializeField] private string _nextLevelName = string.Empty;
 
+        [Tooltip("Optional Boot-owned fade/load/unload service. Empty preserves legacy scene loading.")]
+        [SerializeField] private AreaTransitionChannel _areaTransitions;
+
         [Tooltip("If using TeleportWithinScene, the target transform.")]
         [SerializeField] private Transform _teleportDestination;
 
@@ -215,11 +218,23 @@ namespace FirstPerson.Levels
         {
             _isTransitioning = true;
 
-            // Play metal door sound effect
             if (_audioSource != null && _interactSound != null)
             {
                 _audioSource.pitch = Random.Range(0.96f, 1.04f);
                 _audioSource.PlayOneShot(_interactSound, _soundVolume);
+            }
+
+            if (_areaTransitions != null && _transitionType != TransitionType.TeleportWithinScene)
+            {
+                string destination = _nextLevelName;
+                if (_transitionType == TransitionType.LoadNextSceneInBuild)
+                {
+                    int nextIndex = gameObject.scene.buildIndex + 1;
+                    if (nextIndex >= SceneManager.sceneCountInBuildSettings) nextIndex = 1;
+                    destination = SceneUtility.GetScenePathByBuildIndex(nextIndex);
+                }
+                _isTransitioning = _areaTransitions.TryTransition(player, gameObject.scene, destination);
+                yield break;
             }
 
             // Wait for sound to play

@@ -9,6 +9,12 @@ namespace FirstPerson.Interaction
         public static void Set(FirstPersonController player, bool locked)
         {
             if (player == null) return;
+            var context = player.GetComponent<Retro.Player.PlayerContext>();
+            if (context != null)
+            {
+                context.SetInputBlocked(player, locked);
+                return;
+            }
             player.enabled = !locked;
             if (player.TryGetComponent(out PlayerInteraction interaction)) interaction.enabled = !locked;
         }
