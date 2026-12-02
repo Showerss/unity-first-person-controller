@@ -1,9 +1,11 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using FirstPerson.UI;
 using Retro.Player;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -90,9 +92,24 @@ namespace FirstPerson.Levels
 
         private IEnumerator Transition(Scene source, string destination)
         {
+            PlayerInput departingInput = _departingPlayer != null ? _departingPlayer.GetComponent<PlayerInput>() : null;
+            string savedControlScheme = departingInput != null ? departingInput.currentControlScheme : null;
+            InputDevice[] savedDevices = departingInput != null && departingInput.devices.Count > 0 ? departingInput.devices.ToArray() : null;
+
             try
             {
                 yield return _fader.FadeTo(1f, _fadeDuration);
+
+                // Release device pairings and unregister departing player before loading destination.
+                // In additive scene loading where each scene has its own authored player:
+                // If departing player is still active, incoming player cannot pair to Keyboard/Mouse
+                // (which are locked by departing player) and is forced into Gamepad or no device,
+                // leaving input completely unresponsive once departing player unloads.
+                if (departingInput != null)
+                {
+                    departingInput.enabled = false;
+                }
+
                 AsyncOperation load = null;
                 try { load = SceneManager.LoadSceneAsync(destination, LoadSceneMode.Additive); }
                 catch (Exception exception) { Debug.LogException(exception, this); }
@@ -109,6 +126,27 @@ namespace FirstPerson.Levels
                                 context.SetInputBlocked(this, true);
                                 _arrivingPlayers.Add(context);
                             }
+
+                        // Restore control scheme and device pairings to arriving players.
+                        foreach (PlayerContext context in _arrivingPlayers)
+                        {
+                            var arrivingInput = context.GetComponent<PlayerInput>();
+                            if (arrivingInput != null && arrivingInput.user.valid && !string.IsNullOrEmpty(savedControlScheme))
+                            {
+                                try
+                                {
+                                    if (savedDevices != null && savedDevices.Length > 0)
+                                        arrivingInput.SwitchCurrentControlScheme(savedControlScheme, savedDevices);
+                                    else
+                                        arrivingInput.SwitchCurrentControlScheme(savedControlScheme);
+                                }
+                                catch (Exception exception)
+                                {
+                                    Debug.LogWarning($"[AreaTransitionService] Could not switch control scheme: {exception.Message}", this);
+                                }
+                            }
+                        }
+
                         bool restored = true;
                         try
                         {
@@ -126,15 +164,28 @@ namespace FirstPerson.Levels
                         {
                             SceneManager.SetActiveScene(source);
                             yield return SceneManager.UnloadSceneAsync(next);
+                            if (departingInput != null) departingInput.enabled = true;
                         }
                         if (_releaseUnusedAssets) yield return Resources.UnloadUnusedAssets();
                     }
+                    else
+                    {
+                        if (departingInput != null) departingInput.enabled = true;
+                    }
+                }
+                else
+                {
+                    if (departingInput != null) departingInput.enabled = true;
                 }
                 yield return _fader.FadeTo(0f, _fadeDuration);
             }
             finally
             {
-                if (_departingPlayer != null) _departingPlayer.SetInputBlocked(this, false);
+                if (_departingPlayer != null)
+                {
+                    _departingPlayer.SetInputBlocked(this, false);
+                    if (departingInput != null && !departingInput.enabled) departingInput.enabled = true;
+                }
                 ReleaseArrivingPlayers();
                 _departingPlayer = null;
                 _playerState = null;
