@@ -2,7 +2,8 @@
     "name": "FirstPersonController.Editor",
     "rootNamespace": "FirstPerson.Editor",
     "references": [
-        "FirstPersonController"
+        "FirstPersonController",
+        "Retro.Player"
     ],
     "includePlatforms": [
         "Editor"

@@ -80,6 +80,8 @@ public class FirstPersonController : PlayerControlAdapter
     [SerializeField, HideInInspector] float _staminaRegenRate = 15f;
     [SerializeField, HideInInspector] float _staminaRegenDelay = 1f;
 
+    public override bool IsFirstPerson => true;
+
     public override MovementSettings ExportLegacySettings() => new MovementSettings
     {
         WalkSpeed = _walkSpeed,
@@ -211,7 +213,7 @@ public class FirstPersonController : PlayerControlAdapter
             _armTransform.localPosition = Vector3.Lerp(_armTransform.localPosition, _interacting ? _armInteractPosition : _armIdlePosition, 15 * dt);
     }
 
-    public void Teleport(Vector3 position, float yaw)
+    public override void Teleport(Vector3 position, float yaw)
     {
         Motor.Teleport(position, yaw);
         _pitch = _roll = _landingDip = 0;

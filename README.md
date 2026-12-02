@@ -4,6 +4,10 @@ A modular, drop-in first-person controller for Unity 6, built on `CharacterContr
 
 Movement is deliberately **not** Rigidbody-based — everything runs through `CharacterController.Move()` with manually applied gravity, which keeps it snappy and predictable rather than physics-spongy.
 
+## Package layers (2.0.0)
+
+`com.retro.player` (motor, `PlayerControlAdapter`, `IClimbable`) → `com.retro.interaction` (interaction, doors, ladders, levels, world bounds, fader, bootstrap) → **this package** (first-person adapter, footsteps, debug HUD). Interaction and motor code moved out in 2.0.0; namespaces and script GUIDs are unchanged.
+
 ## Shared controller direction
 
 One `PlayerMovementMotor` supports Inspector-selectable **3D first-person** and **2.5D top-down/isometric** environments. The selected mode changes input interpretation, facing, camera and cursor behavior. Grounding, gravity, collision movement, jumping and crouch rules remain shared.

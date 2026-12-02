@@ -1,12 +1,13 @@
 {
   "name": "com.firstperson.controller",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "displayName": "First Person Controller",
-  "description": "Modular, reusable First Person Controller with interaction, platforming, ladders, doors, hazard zones, and HUD.",
+  "description": "First-person controller (look, camera, door hand, footsteps) on top of com.retro.player and com.retro.interaction.",
   "unity": "6000.0",
   "dependencies": {
     "com.unity.inputsystem": "1.19.0",
     "com.unity.ugui": "2.0.0",
-    "com.retro.player": "1.0.0"
+    "com.retro.player": "1.1.0",
+    "com.retro.interaction": "1.0.0"
   }
 }
